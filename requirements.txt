@@ -1,0 +1,39 @@
+# RESQ-MIND dependencies
+# ======================
+# Stage 1 (scaffold) requires NO third-party runtime packages.
+# Every module in app/ imports from the Python standard library only
+# (dataclasses, typing, random, math, heapq, argparse, unittest).
+#
+# Verified interpreter: CPython 3.14.10 (Windows 11, 64-bit).
+# Minimum supported:   CPython 3.12.
+#
+# Install with:
+#     python -m venv .venv
+#     .venv\Scripts\activate        (Windows PowerShell: .venv\Scripts\Activate.ps1)
+#     python -m pip install -r requirements.txt
+#
+# ---------------------------------------------------------------------------
+# Dev tooling (optional; tests currently run on the stdlib `unittest` module,
+# so pytest is a convenience, not a requirement)
+# ---------------------------------------------------------------------------
+pytest>=8,<10          # test runner; collects the existing unittest classes
+pytest-cov>=5         # coverage reporting
+
+# ---------------------------------------------------------------------------
+# Planned for later stages — deliberately NOT installed yet.
+# Versions will be pinned only after wheel availability is verified on the
+# target interpreter; do not uncomment without checking and pinning.
+# ---------------------------------------------------------------------------
+# None required by the current design.
+#
+# The algorithms are small enough to implement with the standard library:
+#   A*            -> heapq + dict
+#   CSP           -> recursion + sets
+#   Genetic algo  -> random.Random (seeded)
+#   Timing        -> time.perf_counter
+#
+# Add a dependency only when a concrete need appears, e.g.:
+#   networkx    -> richer graph algorithms beyond A*/Dijkstra
+#   numpy       -> vectorised ETA matrices, large-scale benchmarks
+#   matplotlib  -> visualising routes and allocations for the report
+#   fastapi     -> exposing the simulation through a web API
