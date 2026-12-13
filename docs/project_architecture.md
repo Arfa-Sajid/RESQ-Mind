@@ -1,6 +1,6 @@
 # RESQ-MIND — Project Architecture
 
-**Version:** 0.1.0 · **Stage:** 1 of 5 (scaffold) · **Status:** interfaces and documentation only
+**Version:** 0.2.0 · **Stage:** 2 of 5 (routing) · **Status:** A\* routing + ETA matrix implemented; allocation and replanning are stubs
 
 > ## ⚠️ Educational simulation — not a dispatch system
 >
@@ -54,7 +54,8 @@ RESQ-MIND/
 │   ├── allocation.py      CSP feasibility + GA optimisation + replanning
 │   └── simulation.py      clock, state, orchestration, event log
 ├── tests/
-│   └── test_basic.py      stage-1 smoke tests (stdlib unittest)
+│   ├── test_basic.py      stage-1 smoke tests (stdlib unittest)
+│   └── test_routing.py    stage-2 A* / ETA matrix tests
 ├── docs/
 │   └── project_architecture.md
 ├── .gitignore
@@ -138,24 +139,108 @@ table of pre-computed travel times.
 
 ## 6. Algorithm designs
 
-### 6.1 A* route planning — `app/routing.py` (stage 2)
+### 6.1 A* route planning — `app/routing.py` (implemented, stage 2)
 
-- **State:** node id. **Cost `g`:** accumulated travel time.
-- **Heuristic:** `h(n) = euclidean_distance(n, goal) / max_speed`. On the uniform
-  grid this is the exact remaining time, so A* is both optimal and near-greedy.
-- **Data structures:** `heapq` priority queue, `dict` for `g`-scores, and a
-  came-from map for path reconstruction.
-- **Termination:** goal popped, or open set exhausted → no route (`LookupError`).
-- **Why not Dijkstra/floyd–warshall:** repeated all-pairs queries would be slower
-  and unnecessary at this scale; A* is the standard teaching vehicle for
-  heuristic search and suits one-to-one queries.
-- **Complexity:** `O(E log V)` worst case; `O(V + E)` space.
+**Units first.** Three quantities are kept conceptually separate:
 
-**Testability:** exact route and cost are asserted on a 2×2 and 3×3 grid where
-the answer can be derived by hand; blocked edges are tested by deleting one
-direction and expecting the detour.
+| Quantity | Unit | Where |
+|---|---|---|
+| Node position, path distance | map units (abstract) | `RoadNetwork.position`, `RoutePlan.distance_units` |
+| Edge weight = baseline travel time | seconds at the network reference speed | `RoadNetwork` edges |
+| Vehicle speed | map units per second | `Vehicle.speed_units_per_s` |
 
-### 6.2 CSP feasibility — `app/allocation.py` (stage 3)
+Each network declares the **reference speed** at which its edge weights are
+expressed. A directly built `RoadNetwork` defaults to
+`DEFAULT_SPEED_UNITS_PER_S = 1/60` (one map unit per minute); a generated grid
+records `spacing / base_travel_time_s`, so a non-default grid stays physically
+consistent. A vehicle's ETA is
+`baseline_time × network_reference_speed / vehicle_speed`. For any network whose
+edges use one uniform reference speed — including every generated grid — this
+reduces to `distance_units / vehicle_speed`. A uniform speed factor multiplies
+every edge cost by the same positive constant, so it **cannot change which path
+is cheapest**: the search runs once in baseline units and only the reported ETA
+is scaled (`shortest_route` then `a_star`).
+
+**Search**
+
+- **State:** node id. **Cost `g`:** accumulated baseline seconds.
+- **Open set:** `heapq` of `(f, counter, node)`. The monotonic counter breaks
+  equal-`f` ties in discovery order; node ids are never compared, so
+  heterogeneous id types are safe and a fixed scenario is reproducible.
+- **Bookkeeping:** `g_score` dict (lowest known cost), `came_from` dict for path
+  reconstruction, and a `closed` set so no node is expanded twice.
+- **Termination:** goal popped → reconstruct path; open set exhausted → no route.
+
+**Input validation.** `RoadNetwork` rejects non-finite node coordinates,
+non-finite or non-positive edge travel times, duplicate directed edges, and a
+non-positive/non-finite reference speed. Network construction fails with
+`ValueError`, so a bad graph cannot silently become `no_route` or a `NaN` ETA
+later.
+
+**Heuristic.** `h(n) = euclidean(n, goal) / v_max`, where `v_max` is the fastest
+speed implied by any edge of *this* network (`max distance / time`), not a global
+constant. Because no edge is faster than `v_max`, any real path takes at least
+`path_length / v_max`, and `path_length ≥ straight-line distance`:
+
+- **Admissible:** `h(n) ≤` true remaining cost.
+- **Consistent:** `h(a) − h(b) ≤ cost(a, b)` by the triangle inequality, so
+  closing a popped node is safe and A* stays optimal.
+- Deriving `v_max` from the graph keeps the bound valid for hand-built or
+  externally supplied graphs; a fixed `d / default_speed` heuristic would
+  overestimate on any graph with faster-than-default edges. `h` is exposed as
+  `remaining_time_lower_bound` for tests and future explanations.
+
+**Errors.** `ValueError` for unknown nodes or a non-positive/non-finite speed;
+`LookupError` when no directed path exists. `start == goal` returns
+`RoutePlan((start,), 0.0, 0.0)`.
+
+**Blocked roads** are modelled as absent edges. The graph is immutable, so a
+closure is expressed by building the next round's network without those edges;
+this is why the ETA matrix is per-round rather than cached across rounds.
+
+**Complexity:** `O(E log V)` worst case, `O(V + E)` space.
+
+**Optimality evidence.** Tests assert hand-computed costs on 2×2 and 3×3 grids,
+and cross-check every node pair against an independent heuristic-free Dijkstra on
+a grid, an irregular graph and a seeded random graph. Optimality is claimed only
+for the implemented cost model (static, deterministic edge times).
+
+### 6.2 ETA matrix — `app/routing.py` (implemented, stage 2)
+
+`build_eta_matrix(network, vehicles, incidents)` returns an `EtaMatrix` with one
+`EtaEntry` per vehicle/incident pair:
+
+| Field | Meaning |
+|---|---|
+| `status` | `available` · `no_route` · `vehicle_unavailable` |
+| `travel_time_s` | ETA in seconds for *that* vehicle, or `None` |
+| `distance_units` | geometric path length in map units, or `None` |
+| `route` | tuple of node ids used, or `None` |
+| `reason` | short machine-generated justification |
+
+Properties:
+
+- **No fabricated ETAs.** An unreachable or unavailable pair carries `None`, never
+  0, `inf` or a guessed value. `travel_time()` returns `None`; callers must handle it.
+- **Per-round only.** The matrix is built fresh for each planning round; nothing
+  survives a network change, so a closed road cannot be answered with a stale ETA.
+- **Route reuse.** Searches are memoised by snapped `(start_node, goal_node)`
+  inside one build; two vehicles at the same node share one A* search.
+  `matrix.route_searches` exposes how many searches actually ran (cache misses).
+- **Deterministic.** Input order is preserved and equal-cost ties use a monotonic
+  counter, never id comparison, so identical inputs produce an identical matrix
+  even with heterogeneous id types.
+- **Allocation-ready.** `matrix.travel_time(vehicle_id, incident_id)` is the lookup
+  the CSP/GA layers will use; `to_dict()` provides a JSON-friendly snapshot for
+  logs and future UIs. `status` is a constrained `EtaStatus` literal, and an
+  `EtaEntry` rejects a status whose optional fields disagree with it.
+- **Snapping caveat.** Points are snapped to their nearest node, so an ETA is
+  between nodes, not exact door-to-door. Unavailable vehicles are skipped without
+  a search, so their ETA is *unknown* rather than zero. Stage 3's response-time
+  constraints are therefore node-to-node and optimistic by the snapping offset;
+  treat that as an explicit modelling assumption.
+
+### 6.3 CSP feasibility — `app/allocation.py` (stage 3)
 
 - **Variables:** open incidents. **Domains:** vehicles that satisfy the
   capability requirement and the response-time bound.
@@ -173,7 +258,7 @@ direction and expecting the detour.
 indistinguishable from "no plan exists". The CSP turns that into a proven
 statement, which is both a stronger result and a better teaching artefact.
 
-### 6.3 Genetic algorithm — `app/allocation.py` (stage 3)
+### 6.4 Genetic algorithm — `app/allocation.py` (stage 3)
 
 - **Encoding:** permutation of open incidents (order = priority), decoded
   greedily into assignments. A repair step drops any gene that would violate a
@@ -190,7 +275,7 @@ statement, which is both a stronger result and a better teaching artefact.
 - **Determinism:** the RNG is seeded per run; identical inputs must produce
   identical output, or the results cannot be compared across experiments.
 
-### 6.4 Dynamic replanning — `app/allocation.py` + `app/simulation.py` (stage 4)
+### 6.5 Dynamic replanning — `app/allocation.py` + `app/simulation.py` (stage 4)
 
 Triggers:
 
@@ -208,7 +293,7 @@ oscillation), so the objective gains a small penalty for changing an
 already-announced assignment. Each replan writes a `(time, event, detail)` entry
 to `event_log`, which is what the explanation layer later narrates.
 
-### 6.5 Explanation layer — `app/simulation.py` / `main.py` (stage 4)
+### 6.6 Explanation layer — `app/simulation.py` / `main.py` (stage 4)
 
 Not an LLM and not free text: explanations are **template-generated from the
 numbers**. Examples of the intended output shape:
@@ -231,8 +316,8 @@ cannot derive from state.
 
 | Stage | Scope | What is asserted |
 |---|---|---|
-| **1 (now)** | Structure & data | modules import; seeded generation is reproducible; IDs unique; severities in range; grid is bidirectional; graph rejects bad edges; nearest-node snapping; config/constraint validation; stubs raise `NotImplementedError`; CLI exit codes |
-| **2** | Routing | A* cost equals hand-computed optimum on 2×2 and 3×3 grids; path is contiguous and uses real edges; unreachable goal raises; heuristic never overestimates (admissibility property test) |
+| **1 (done)** | Structure & data | modules import; seeded generation is reproducible; IDs unique; severities in range; grid is bidirectional; graph rejects bad edges; nearest-node snapping; config/constraint validation; stubs raise `NotImplementedError`; CLI exit codes |
+| **2 (done)** | Routing & ETA | hand-computed optima on 2×2/3×3 grids; exact path reconstruction; every hop is a real directed edge; blocked edge changes the route; unreachable → `LookupError`; `start == goal`; speed scaling (2×, 0.5×) with distance unchanged; non-default grid reference speed keeps ETA = distance / speed; non-finite coordinates/edge times/duplicate edges rejected; heterogeneous id tie-breaking; matrix dimensions, values and per-status `None`s; per-round route reuse; determinism; heuristic admissibility/consistency; all-pairs cross-check against reference Dijkstra |
 | **3** | Allocation | every returned plan passes `check_constraints`; no vehicle double-booked; capability mismatches never assigned; `UNSAT` cases are genuinely unsatisfiable; GA fitness never worsens across generations with elitism; fixed seed → fixed output |
 | **4** | Replanning | in-progress commitments survive replans; breakdowns free the right units; new incident appears in the next allocation round; event log is chronological and complete |
 | **5** | Regression | end-to-end episode on a fixed seed reproduces the recorded metrics; a small benchmark set of scenarios runs under a time budget |
@@ -247,9 +332,14 @@ cannot derive from state.
 **Commands**
 
 ```bash
-python -m unittest discover -s tests -v      # works today, stdlib only
-python -m app.main --about                        # smoke-check the scaffold
-python -m compileall app tests                    # syntax check every module
+# Tests (full stdlib suite: test_basic + test_routing)
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+# CLI smoke check
+.venv\Scripts\python.exe -m app.main --about
+
+# Syntax check every module
+.venv\Scripts\python.exe -m compileall app tests
 ```
 
 ---
@@ -267,11 +357,22 @@ python -m compileall app tests                    # syntax check every module
 - **Human-in-the-loop:** expose the rationale strings as a review UI where a
   synthetic dispatcher accepts or overrides a plan, and log overrides as data.
 
-## 9. Known limitations (stage 1)
+## 9. Known limitations (after stage 2)
 
-- Travel times are deterministic and uniform across all vehicles.
+- Travel times are deterministic; there is no congestion, weather or rush-hour model.
+- All vehicles share one reference speed unless a caller sets otherwise; speed does
+  not vary by road class, direction, or vehicle kind.
+- A network declares one reference speed for all its edges. Edge times that are
+  intentionally non-uniform (mixed road classes) still route correctly, but ETA
+  scaling uses the declared reference rather than a per-edge physical speed.
+- Points are snapped to the nearest graph node, so ETAs are node-to-node and close
+  points collapse to a zero-second trip; response-time bounds are optimistic by
+  that offset.
+- Closures are modelled by rebuilding the network without the edge; there is no
+  partial-capacity or time-window closure model yet.
 - Severity is a plain integer; there is no triage model, by design.
 - No persistence layer; scenarios are regenerated from a seed.
 - Single-process, no concurrency; nothing is written to disk at runtime.
-- All four algorithms are declared but unimplemented; calling them raises
-  `NotImplementedError` rather than returning placeholder answers.
+- CSP allocation, the genetic algorithm, dynamic replanning and the explanation
+  layer remain unimplemented; calling them raises `NotImplementedError` rather
+  than returning placeholder answers.

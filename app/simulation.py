@@ -10,21 +10,22 @@ This is the seam between data/decisions and presentation. Keeping it separate
 means the algorithms can be unit-tested without running a clock, and the CLI or
 a future web UI can drive the same engine.
 
-Stage 1 status
+Stage 2 status
 --------------
-Scenario loading (``SimulationEngine.from_config``), validation and
-``snapshot()`` are implemented. ``tick``, ``run`` and ``explain`` raise
-``NotImplementedError``.
+Scenario loading (``SimulationEngine.from_config``), validation, ``snapshot()``
+and the vehicle speed field are implemented. ``tick``, ``run`` and ``explain``
+raise ``NotImplementedError`` until the clock and allocation stages land.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from app import data_generator
+from app import __stage__, data_generator
 from app.allocation import ConstraintSet
-from app.data_generator import SimPoint
+from app.data_generator import DEFAULT_SPEED_UNITS_PER_S, SimPoint
 from app.routing import RoadNetwork
 
 
@@ -52,7 +53,12 @@ class Vehicle:
     kind: str
     capabilities: tuple[str, ...]
     location: SimPoint
+    speed_units_per_s: float = DEFAULT_SPEED_UNITS_PER_S
     status: str = "available"  # "available" | "en_route" | "on_scene" | "offline"
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.speed_units_per_s) or self.speed_units_per_s <= 0:
+            raise ValueError("speed_units_per_s must be positive and finite")
 
     @property
     def is_available(self) -> bool:
@@ -128,6 +134,7 @@ class SimulationEngine:
                 kind=record["kind"],
                 capabilities=tuple(record["capabilities"]),
                 location=record["location"],
+                speed_units_per_s=record["speed_units_per_s"],
                 status=record["status"],
             )
             for record in scenario["vehicles"]
@@ -166,7 +173,7 @@ class SimulationEngine:
     def snapshot(self) -> dict[str, Any]:
         """Plain-data summary of current state, safe to print or serialise."""
         return {
-            "stage": "scaffold",
+            "stage": __stage__,
             "clock_s": self.clock_s,
             "seed": self.config.seed,
             "network": {
@@ -182,6 +189,9 @@ class SimulationEngine:
                 "total": len(self.vehicles),
                 "available": len(self.available_vehicles),
                 "by_kind": _count_by(self.vehicles, lambda v: v.kind),
+                "speed_units_per_s": sorted(
+                    {vehicle.speed_units_per_s for vehicle in self.vehicles}
+                ),
             },
             "event_count": len(self.event_log),
         }

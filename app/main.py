@@ -55,7 +55,8 @@ def describe_scenario(config: SimulationConfig) -> str:
         f"vehicles        : {vehicles['total']} total, {vehicles['available']} available",
         f"  by kind       : {_format_counts(vehicles['by_kind'])}",
         "",
-        "Algorithms (A*, CSP, GA, replanning) are declared, not implemented.",
+        "Stage 2: A* routing and the ETA matrix are implemented.",
+        "CSP allocation, the genetic algorithm and replanning are not.",
         "See docs/project_architecture.md for the roadmap.",
     ]
     return "\n".join(lines)
@@ -70,7 +71,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     config = SimulationConfig(seed=args.seed)
 
     if args.demo:
-        print("Demo episode is not implemented yet (planned for stage 2).", file=sys.stderr)
+        print(
+            "Demo episode is not implemented yet: allocation (CSP + GA) lands in stage 3.",
+            file=sys.stderr,
+        )
         return EXIT_NOT_IMPLEMENTED
 
     # ``--about`` is also the default action: harmless, read-only, informative.

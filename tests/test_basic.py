@@ -1,4 +1,6 @@
-"""Stage 1 smoke tests: structure, data validity, and declared-but-unbuilt seams.
+"""Smoke tests for the package surface, data validity, and remaining stubs.
+
+Stage-1 coverage is extended by ``tests/test_routing.py`` for stage-2 routing.
 
 Run with the standard library only (no third-party packages required):
 
@@ -45,7 +47,8 @@ class TestPackageMetadata(unittest.TestCase):
         self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
 
     def test_stage_is_declared(self) -> None:
-        self.assertIn("scaffold", __stage__)
+        self.assertIn("routing", __stage__)
+        self.assertIn("2", __stage__)
 
     def test_disclaimer_forbids_real_dispatch_use(self) -> None:
         self.assertIn("not", DISCLAIMER.lower())
@@ -139,9 +142,11 @@ class TestRouting(unittest.TestCase):
                 edges=[("A", "B", 0.0)],
             )
 
-    def test_a_star_is_declared_but_unimplemented(self) -> None:
-        with self.assertRaises(NotImplementedError):
-            a_star(self.network, "N00", "N11")
+    def test_a_star_routes_on_the_scaffold_network(self) -> None:
+        route = a_star(self.network, "N00", "N11")
+        self.assertEqual(route.path[0], "N00")
+        self.assertEqual(route.path[-1], "N11")
+        self.assertEqual(route.travel_time_s, 120.0)
 
     def test_route_plan_hop_count(self) -> None:
         self.assertEqual(RoutePlan(path=("A", "B", "C"), travel_time_s=120.0).hop_count, 2)
@@ -204,7 +209,9 @@ class TestAllocation(unittest.TestCase):
 
 class TestSimulationEngine(unittest.TestCase):
     def test_engine_loads_the_synthetic_scenario(self) -> None:
-        engine = SimulationEngine.from_config(SimulationConfig(seed=5, incident_count=4, vehicle_count=3))
+        engine = SimulationEngine.from_config(
+            SimulationConfig(seed=5, incident_count=4, vehicle_count=3)
+        )
         self.assertEqual(len(engine.incidents), 4)
         self.assertEqual(len(engine.vehicles), 3)
         self.assertGreater(len(engine.network), 0)

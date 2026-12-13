@@ -18,15 +18,16 @@ Structure
 ``simulation``      orchestration of the clock, state and replanning loop
 ``main``            command-line entry point
 
-Stage 1 of the build ships interfaces, documentation and validated data
-loading only. The search and optimisation algorithms are declared but not yet
-implemented; see ``docs/project_architecture.md`` for the roadmap.
+Stage 2 of the build implements A* route planning and the vehicle-to-incident
+ETA matrix. Constraint checking (CSP), the genetic algorithm and dynamic
+replanning remain declared but unimplemented; see
+``docs/project_architecture.md`` for the roadmap.
 """
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
-__stage__ = "1 - scaffold"
+__version__ = "0.2.0"
+__stage__ = "2 - routing"
 
 DISCLAIMER = (
     "RESQ-MIND is an educational simulation. It is not a dispatch system and "

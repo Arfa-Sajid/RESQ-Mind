@@ -26,42 +26,47 @@ autonomous planner should respond:
 - **Replan** when conditions change: new incidents, breakdowns, road closures.
 - **Explain** every decision from the numbers that produced it.
 
-## Status: stage 1 of 5 — scaffold
+## Status: stage 2 of 5 — routing
 
 | Stage | Content | State |
 |---|---|---|
 | 1 | Structure, docs, synthetic data, validated interfaces | ✅ complete |
-| 2 | A\* routing and ETA matrix | ⬜ next |
-| 3 | CSP feasibility + GA optimisation | ⬜ planned |
+| 2 | A\* routing and ETA matrix | ✅ complete |
+| 3 | CSP feasibility + GA optimisation | ⬜ next |
 | 4 | Dynamic replanning + explanation layer | ⬜ planned |
 | 5 | End-to-end regression and benchmarking | ⬜ planned |
 
-The algorithms are **declared but not implemented**. Calling them raises
-`NotImplementedError` — the project does not fake results.
+Routing is implemented and tested. Allocation (CSP, GA), replanning and the
+explanation layer are still **declared but not implemented**: calling them raises
+`NotImplementedError`. The project does not fake results.
 
 ## Requirements
 
-- Python **3.12+** (verified on **3.14.10**, Windows 11)
-- No third-party runtime packages in stage 1 — standard library only
+- Python **3.12+** (verified on **3.12.10** in `.venv` on Windows 11)
+- No third-party runtime packages yet — standard library only
 
 ## Quick start
 
 ```bash
 # from the project root
+.venv\Scripts\activate          # PowerShell: .venv\Scripts\Activate.ps1
 python -m app.main --about
 ```
 
 Expected output:
 
 ```
-RESQ-MIND 0.1.0 (stage 1 - scaffold)
+RESQ-MIND 0.2.0 (stage 2 - routing)
 RESQ-MIND is an educational simulation. ...
 seed            : 42
 road network    : 16 nodes, 48 directed edges
 incidents       : 6 total, 6 open
-  by severity   : 1=..., 2=..., ...
+  by severity   : 1=2, 2=4
 vehicles        : 4 total, 4 available
-  by kind       : ambulance=..., fire_engine=..., rescue_unit=...
+  by kind       : ambulance=2, fire_engine=1, rescue_unit=1
+
+Stage 2: A* routing and the ETA matrix are implemented.
+CSP allocation, the genetic algorithm and replanning are not.
 ```
 
 Run the tests (standard library only, so it works on a bare Python install):
@@ -75,17 +80,44 @@ python -m unittest discover -s tests -v
 ```
 app/
   data_generator.py   synthetic incidents, vehicles, grid road network
-  routing.py          road-network graph + A* route planning
+  routing.py          road-network graph, A* search, ETA matrix
   allocation.py       constraint satisfaction, genetic algorithm, replanning
   simulation.py       clock, state, event log, orchestration
   main.py             CLI entry point
 tests/test_basic.py   stage-1 smoke tests
+tests/test_routing.py stage-2 routing and ETA tests
 docs/project_architecture.md   full design, algorithm plans, testing plan
 AGENTS.md             contributor and automation rules
 ```
 
 Dependency direction is one-way:
 `main → simulation → allocation → routing → data_generator`.
+
+## Routing and ETA (stage 2)
+
+```python
+from app.routing import a_star, build_eta_matrix
+from app.simulation import SimulationConfig, SimulationEngine
+
+engine = SimulationEngine.from_config(SimulationConfig())
+route = a_star(engine.network, "N00", "N11")        # reference speed
+print(route.path, route.travel_time_s, route.distance_units)  # 120.0 s, 2.0 units
+
+matrix = build_eta_matrix(engine.network, engine.vehicles, engine.incidents)
+matrix.travel_time("VEH-001", "INC-001")            # seconds, or None
+```
+
+Units are explicit: positions and edge lengths are **map units**, edge weights are
+**baseline seconds at the network reference speed**, vehicle speed is **map units
+per second**. A generated grid records its reference speed as
+`spacing / base_travel_time_s`, so a non-default grid still reports
+`ETA = distance / speed`. The formula is
+`baseline time × network reference speed / vehicle speed`, so a slower vehicle
+gets a longer ETA over the same geometry. Pairs are classified (`available`,
+`no_route`, `vehicle_unavailable`) rather than given a made-up travel time, and
+the matrix is rebuilt for every planning round — no stale cache across network
+changes. Non-finite coordinates, edge times and duplicate edges are rejected at
+construction.
 
 ## Design principles
 
@@ -99,7 +131,8 @@ Dependency direction is one-way:
 
 ## Roadmap
 
-- **Stage 2:** implement A\* + ETA matrix; hand-verified route tests.
+- **Stage 2 (done):** A\* routing, speed-scaled ETAs, per-round ETA matrix,
+  hand-verified routes and a brute-force optimality cross-check.
 - **Stage 3:** backtracking CSP with forward checking; seeded GA with CSP repair.
 - **Stage 4:** disturbance injection, commitment-preserving replanning, rationale rendering.
 - **Stage 5:** regression suite, fixed-seed replay, small benchmark set.

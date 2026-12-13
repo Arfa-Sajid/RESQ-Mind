@@ -51,8 +51,9 @@ inverting a layer.
 
 ## Conventions
 
-- **Python:** 3.12+ language features are acceptable; the scaffold is currently
-  verified on **3.14.10**. Use `from __future__ import annotations` and modern
+- **Python:** 3.12+ language features are acceptable. Verified on **3.12.10** in
+  `.venv` (the global interpreter on this machine is 3.14.10; the project targets
+  the virtual environment). Use `from __future__ import annotations` and modern
   typing (`X | None`, built-in generics).
 - **Style:** 4-space indent, ≤ 100 columns, module/class/function docstrings that
   state *responsibility*, not restate the name. Type-hint all public functions.
@@ -72,16 +73,16 @@ inverting a layer.
 # Tests (stdlib unittest — no third-party install required)
 # Note: `-t .` is NOT used; tests/ is intentionally not a package, so discovery
 # must run with tests/ as the top-level directory.
-python -m unittest discover -s tests -v
+.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # Single test module
-python -m unittest discover -s tests -p "test_basic.py" -v
+.venv\Scripts\python.exe -m unittest discover -s tests -p "test_routing.py" -v
 
 # CLI smoke check
-python -m app.main --about
+.venv\Scripts\python.exe -m app.main --about
 
 # Syntax check everything
-python -m compileall app tests
+.venv\Scripts\python.exe -m compileall app tests
 ```
 
 When pytest becomes available, `python -m pytest -q` collects the same tests
@@ -99,5 +100,7 @@ unchanged (they are `unittest.TestCase` classes).
 
 ## Current stage
 
-Stage 1 (scaffold) is complete when the package imports, the CLI reports a
-scenario summary, and the smoke tests pass. Next: **stage 2 — A\* routing**.
+**Stage 2 (routing) is complete:** A\* shortest-path search, speed-scaled ETAs,
+and the per-round ETA matrix are implemented and tested. Allocation (CSP + GA),
+replanning and the explanation layer are still stubs that raise
+`NotImplementedError`. Next: **stage 3 — CSP feasibility and GA optimisation**.

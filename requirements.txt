@@ -1,10 +1,11 @@
 # RESQ-MIND dependencies
 # ======================
-# Stage 1 (scaffold) requires NO third-party runtime packages.
+# Stage 2 (routing) requires NO third-party runtime packages.
 # Every module in app/ imports from the Python standard library only
 # (dataclasses, typing, random, math, heapq, argparse, unittest).
 #
-# Verified interpreter: CPython 3.14.10 (Windows 11, 64-bit).
+# Verified interpreter: CPython 3.12.10 (project .venv, Windows 11, 64-bit).
+# The machine's global interpreter is 3.14.10; the project targets .venv.
 # Minimum supported:   CPython 3.12.
 #
 # Install with:

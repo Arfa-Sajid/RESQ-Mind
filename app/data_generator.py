@@ -23,14 +23,23 @@ EDUCATIONAL SIMULATION ONLY — data is synthetic and randomly generated.
 
 from __future__ import annotations
 
+import math
 import random
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 #: A point on the abstract 2-D map, ``(x, y)`` in map units.
 SimPoint = tuple[float, float]
 
 SEVERITY_MIN = 1
 SEVERITY_MAX = 5
+
+#: Default reference speed for the abstract map, in map units per second.
+#: 1 map unit ~ 1 km and 60 km/h => 1 unit per 60 s. A network may declare its
+#: own reference speed: for a grid it is ``spacing / base_travel_time_s``.
+#: Edge travel times in ``RoadNetworkRecord`` must be expressed at that
+#: reference speed; slower vehicles scale those times up (see
+#: ``app.routing.a_star``).
+DEFAULT_SPEED_UNITS_PER_S = 1.0 / 60.0
 
 #: Vehicle archetypes and the capabilities they bring to an incident.
 VEHICLE_KINDS: dict[str, tuple[str, ...]] = {
@@ -59,6 +68,9 @@ class VehicleRecord(TypedDict):
     kind: str
     capabilities: tuple[str, ...]
     location: SimPoint
+    #: Illustrative movement speed in map units per second. Not a performance
+    #: specification for any real vehicle; defaults to the map reference speed.
+    speed_units_per_s: float
     status: str  # "available" | "busy" | "offline"
 
 
@@ -68,6 +80,9 @@ class RoadNetworkRecord(TypedDict):
     nodes: dict[str, SimPoint]
     #: ``(from_node, to_node, travel_time_seconds)`` triples.
     edges: list[tuple[str, str, float]]
+    #: Speed at which every edge weight is expressed, in map units per second.
+    #: Omitted records are treated as using ``DEFAULT_SPEED_UNITS_PER_S``.
+    reference_speed_units_per_s: NotRequired[float]
 
 
 class ScenarioRecord(TypedDict):
@@ -94,8 +109,8 @@ def generate_incidents(
     """
     if count < 0:
         raise ValueError("count must be non-negative")
-    if map_size <= 0:
-        raise ValueError("map_size must be positive")
+    if not math.isfinite(map_size) or map_size <= 0:
+        raise ValueError("map_size must be a finite positive number")
 
     rng = random.Random(seed)
     incidents: list[IncidentRecord] = []
@@ -118,12 +133,21 @@ def generate_vehicles(
     count: int = 4,
     seed: int = 11,
     map_size: float = DEFAULT_MAP_SIZE,
+    speed_units_per_s: float = DEFAULT_SPEED_UNITS_PER_S,
 ) -> list[VehicleRecord]:
-    """Generate ``count`` synthetic vehicles, cycling through the archetypes."""
+    """Generate ``count`` synthetic vehicles, cycling through the archetypes.
+
+    All vehicles receive the same illustrative speed by default. Pass a different
+    ``speed_units_per_s`` to model a uniformly faster or slower fleet; per-vehicle
+    differences are the caller's choice, because inventing performance figures
+    per vehicle type would fake data the simulation has no basis for.
+    """
     if count < 0:
         raise ValueError("count must be non-negative")
-    if map_size <= 0:
-        raise ValueError("map_size must be positive")
+    if not math.isfinite(map_size) or map_size <= 0:
+        raise ValueError("map_size must be a finite positive number")
+    if not math.isfinite(speed_units_per_s) or speed_units_per_s <= 0:
+        raise ValueError("speed_units_per_s must be a finite positive number")
 
     rng = random.Random(seed)
     kinds = list(VEHICLE_KINDS)
@@ -136,6 +160,7 @@ def generate_vehicles(
                 kind=kind,
                 capabilities=VEHICLE_KINDS[kind],
                 location=_random_point(rng, map_size),
+                speed_units_per_s=speed_units_per_s,
                 status="available",
             )
         )
@@ -153,11 +178,18 @@ def generate_grid_network(
     A grid is used deliberately: it is easy to reason about, easy to visualise,
     and it lets routing and allocation be tested against known answers. Later
     stages can swap in richer topologies without touching callers.
+
+    Every edge spans ``spacing`` map units in ``base_travel_time_s`` seconds, so
+    the network's reference speed is ``spacing / base_travel_time_s``. It is
+    recorded in the returned record so ``RoadNetwork`` and ``a_star`` can scale
+    ETAs consistently for non-default grids instead of assuming 1 unit / 60 s.
     """
     if rows < 2 or cols < 2:
         raise ValueError("grid needs at least 2 rows and 2 columns")
-    if spacing <= 0 or base_travel_time_s <= 0:
-        raise ValueError("spacing and base_travel_time_s must be positive")
+    if not math.isfinite(spacing) or spacing <= 0:
+        raise ValueError("spacing must be a finite positive number")
+    if not math.isfinite(base_travel_time_s) or base_travel_time_s <= 0:
+        raise ValueError("base_travel_time_s must be a finite positive number")
 
     def node_id(row: int, col: int) -> str:
         return f"N{row}{col}"
@@ -178,7 +210,11 @@ def generate_grid_network(
                 a, b = node_id(row, col), node_id(row + 1, col)
                 edges.extend([(a, b, base_travel_time_s), (b, a, base_travel_time_s)])
 
-    return RoadNetworkRecord(nodes=nodes, edges=edges)
+    return RoadNetworkRecord(
+        nodes=nodes,
+        edges=edges,
+        reference_speed_units_per_s=spacing / base_travel_time_s,
+    )
 
 
 def generate_scenario(
