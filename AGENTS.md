@@ -103,4 +103,56 @@ unchanged (they are `unittest.TestCase` classes).
 **Stage 2 (routing) is complete:** A\* shortest-path search, speed-scaled ETAs,
 and the per-round ETA matrix are implemented and tested. Allocation (CSP + GA),
 replanning and the explanation layer are still stubs that raise
-`NotImplementedError`. Next: **stage 3 — CSP feasibility and GA optimisation**.
+`NotImplementedError`.
+
+**Stage 3 design is frozen (Milestone 3.0), and Milestone 3.1 is complete:**
+the synthetic incident-type/capability model, authoritative request snapshot,
+config objects, result truth fields and validation rules exist. No CSP search,
+GA operation or dynamic replanning has started. The implementation must meet the
+rules below; they are recorded in `docs/project_architecture.md` §6.3–6.5,
+§6.8 and §10.
+
+1. **One vehicle per incident, one active assignment per vehicle.** Stage 3
+   rejects `max_incidents_per_vehicle != 1` in the allocation pipeline. The
+   `ConstraintSet` default stays 1; no multi-responder or simultaneous-service
+   model is introduced.
+2. **The allocation request is authoritative.** It carries vehicle positions,
+   capabilities, speeds and availability, plus CSP/GA budgets and seeds.
+   `allocate()` validates the snapshot and raises on missing data; it never
+   falls back to default speeds or assumed availability. A prebuilt `EtaMatrix`
+   must agree with the request's vehicle and incident ids and its availability
+   flags.
+3. **The ETA matrix is per round.** Never cache it across network or fleet
+   changes, and never call A\* inside the GA.
+4. **`unknown` is not `infeasible`.** CSP node-budget exhaustion (default
+   200 000 expansions) yields `unknown`; its proof property is `False`. Never
+   claim a proof that was not computed. `csp_status=None` is only the unrun
+   lifecycle state, not a fifth outcome.
+5. **Coverage is lexicographic, not a trade.** Rank plans by
+   `(−assigned_count, −assigned_severity_weight, response_term)`: more incidents
+   always beats fewer, then more assigned severity weight, then lower response
+   time. `objective_score` is a read-only scalar encoding of that key, not an
+   independent objective.
+6. **`full_coverage_status = "impossible"` needs a proof.** Set it only when
+   exhaustive search inside the budget, or a sound independent argument,
+   establishes that no complete assignment exists. A budget-exhausted search
+   that merely found nothing leaves it `unknown`.
+7. **A found witness is not a proof of optimality.** `partial` requires the
+   coverage search to exhaust its space or otherwise prove no better
+   `(count, severity)` class exists. Otherwise report `unknown` and name the
+   exhausted phase. `coverage_optimality_proven` (alias `optimality_proven`)
+   refers only to that coverage/severity class, never GA response-time
+   optimality.
+8. **The shift constraint is deferred.** `max_shift_s` stays in
+   `ConstraintSet` for compatibility, but Stage 3 must not claim to enforce it
+   — there is no cumulative busy-time data.
+9. **Search terminates deterministically.** Budget work in node expansions,
+   never wall-clock, so a fixed seed replays exactly.
+10. **Stage 2 routing stays unchanged.** No edits to `app/routing.py` in stage 3.
+11. **Results store accepted plans only.** Rejected-candidate violations are
+    returned by `check_constraints`; `AllocationResult.constraint_violations`
+    must be empty.
+
+Next: **Milestone 3.2 — ETA integration** (request-to-view adapter, build-or-
+accept matrix, pair status handling). No algorithm code starts before that
+interface is complete.

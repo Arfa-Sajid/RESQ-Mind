@@ -48,6 +48,28 @@ VEHICLE_KINDS: dict[str, tuple[str, ...]] = {
     "rescue_unit": ("rescue", "extrication"),
 }
 
+#: The complete capability vocabulary. Every requirement and every vehicle
+#: capability must be a member of this set; the eligibility rule is
+#: ``required_capabilities`` is a subset of ``vehicle_capabilities``.
+CAPABILITIES: frozenset[str] = frozenset(
+    capability for capabilities in VEHICLE_KINDS.values() for capability in capabilities
+)
+
+#: Synthetic incident categories and the capabilities they demand.
+#:
+#: These are invented labels for an educational model. They carry no clinical or
+#: operational meaning, and every requirement set is deliberately coverable by at
+#: least one vehicle archetype so capability matching is a real constraint rather
+#: than an unsatisfiable one.
+INCIDENT_TYPES: dict[str, tuple[str, ...]] = {
+    "medical_emergency": ("medical",),
+    "patient_transport": ("medical", "transport"),
+    "structure_fire": ("fire_suppression",),
+    "traffic_collision": ("rescue",),
+    "entrapment": ("rescue", "extrication"),
+    "fire_rescue": ("fire_suppression", "rescue"),
+}
+
 DEFAULT_MAP_SIZE = 10.0
 
 
@@ -59,6 +81,8 @@ class IncidentRecord(TypedDict):
     severity: int  # 1 (minor) .. 5 (critical)
     required_units: int
     time_reported_s: float
+    incident_type: str
+    required_capabilities: tuple[str, ...]
 
 
 class VehicleRecord(TypedDict):
@@ -71,7 +95,7 @@ class VehicleRecord(TypedDict):
     #: Illustrative movement speed in map units per second. Not a performance
     #: specification for any real vehicle; defaults to the map reference speed.
     speed_units_per_s: float
-    status: str  # "available" | "busy" | "offline"
+    status: str  # "available" | "busy" | "en_route" | "on_scene" | "offline"
 
 
 class RoadNetworkRecord(TypedDict):
@@ -113,17 +137,39 @@ def generate_incidents(
         raise ValueError("map_size must be a finite positive number")
 
     rng = random.Random(seed)
-    incidents: list[IncidentRecord] = []
+    # First pass: exactly the historical draw order (severity, x, y, report
+    # time). The documented seed-42 scenario depends on this order, so incident
+    # types are drawn in a second pass rather than interleaved with these calls.
+    base_records: list[tuple[str, SimPoint, int, int, float]] = []
     for index in range(count):
         severity = rng.randint(SEVERITY_MIN, SEVERITY_MAX)
+        base_records.append(
+            (
+                f"INC-{index + 1:03d}",
+                _random_point(rng, map_size),
+                severity,
+                1 if severity <= 2 else 2 if severity <= 4 else 3,
+                # Calls arrive over the first 10 simulated minutes.
+                float(rng.randint(0, 600)),
+            )
+        )
+
+    # Second pass: derive a synthetic incident type, then its capabilities. The
+    # capability set is looked up from the type, never drawn independently, so
+    # the record can never disagree with the published mapping.
+    type_names = tuple(INCIDENT_TYPES)
+    incidents: list[IncidentRecord] = []
+    for incident_id, location, severity, required_units, time_reported_s in base_records:
+        incident_type = type_names[rng.randrange(len(type_names))]
         incidents.append(
             IncidentRecord(
-                incident_id=f"INC-{index + 1:03d}",
-                location=_random_point(rng, map_size),
+                incident_id=incident_id,
+                location=location,
                 severity=severity,
-                required_units=1 if severity <= 2 else 2 if severity <= 4 else 3,
-                # Calls arrive over the first 10 simulated minutes.
-                time_reported_s=float(rng.randint(0, 600)),
+                required_units=required_units,
+                time_reported_s=time_reported_s,
+                incident_type=incident_type,
+                required_capabilities=INCIDENT_TYPES[incident_type],
             )
         )
     return incidents

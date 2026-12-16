@@ -10,11 +10,12 @@ This is the seam between data/decisions and presentation. Keeping it separate
 means the algorithms can be unit-tested without running a clock, and the CLI or
 a future web UI can drive the same engine.
 
-Stage 2 status
---------------
-Scenario loading (``SimulationEngine.from_config``), validation, ``snapshot()``
-and the vehicle speed field are implemented. ``tick``, ``run`` and ``explain``
-raise ``NotImplementedError`` until the clock and allocation stages land.
+Stage 2 status; data model hardened in Milestone 3.1
+----------------------------------------------------
+Scenario loading (``SimulationEngine.from_config``), entity/config validation,
+``snapshot()`` and the vehicle speed field are implemented. ``tick``, ``run`` and
+``explain`` raise ``NotImplementedError`` until the clock, allocation and
+explanation stages land.
 """
 
 from __future__ import annotations
@@ -25,8 +26,25 @@ from typing import Any
 
 from app import __stage__, data_generator
 from app.allocation import ConstraintSet
-from app.data_generator import DEFAULT_SPEED_UNITS_PER_S, SimPoint
+from app.data_generator import (
+    CAPABILITIES,
+    DEFAULT_SPEED_UNITS_PER_S,
+    INCIDENT_TYPES,
+    SEVERITY_MAX,
+    SEVERITY_MIN,
+    SimPoint,
+)
 from app.routing import RoadNetwork
+
+#: Lifecycle states a synthetic incident may hold.
+INCIDENT_STATUSES: frozenset[str] = frozenset({"pending", "assigned", "resolved"})
+
+#: Lifecycle states a synthetic vehicle may hold. ``busy`` is accepted as the
+#: unavailable snapshot state used by the generator record schema and stage-2
+#: tests; it behaves exactly like ``offline`` for availability checks.
+VEHICLE_STATUSES: frozenset[str] = frozenset(
+    {"available", "busy", "en_route", "on_scene", "offline"}
+)
 
 
 @dataclass(frozen=True)
@@ -38,7 +56,60 @@ class Incident:
     severity: int
     required_units: int
     time_reported_s: float
+    incident_type: str
+    required_capabilities: tuple[str, ...]
     status: str = "pending"  # "pending" | "assigned" | "resolved"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.incident_id, str) or not self.incident_id.strip():
+            raise ValueError("incident_id must be a non-empty string")
+        if not (
+            isinstance(self.location, tuple)
+            and len(self.location) == 2
+            and all(
+                isinstance(coordinate, (int, float))
+                and not isinstance(coordinate, bool)
+                and math.isfinite(coordinate)
+                for coordinate in self.location
+            )
+        ):
+            raise ValueError("location must be a pair of finite coordinates")
+        if (
+            not isinstance(self.severity, int)
+            or isinstance(self.severity, bool)
+            or not SEVERITY_MIN <= self.severity <= SEVERITY_MAX
+        ):
+            raise ValueError(
+                f"severity must be an integer in [{SEVERITY_MIN}, {SEVERITY_MAX}]"
+            )
+        if (
+            not isinstance(self.required_units, int)
+            or isinstance(self.required_units, bool)
+            or not 1 <= self.required_units <= 3
+        ):
+            raise ValueError("required_units must be an integer in [1, 3]")
+        if (
+            not isinstance(self.time_reported_s, (int, float))
+            or isinstance(self.time_reported_s, bool)
+            or not math.isfinite(self.time_reported_s)
+            or self.time_reported_s < 0
+        ):
+            raise ValueError("time_reported_s must be finite and non-negative")
+        if self.incident_type not in INCIDENT_TYPES:
+            raise ValueError(
+                f"unknown synthetic incident type {self.incident_type!r}; "
+                f"known types are {sorted(INCIDENT_TYPES)}"
+            )
+        capabilities = tuple(self.required_capabilities)
+        if capabilities != INCIDENT_TYPES[self.incident_type]:
+            raise ValueError(
+                f"required_capabilities must match the mapping for "
+                f"{self.incident_type!r}: {INCIDENT_TYPES[self.incident_type]}"
+            )
+        if not set(capabilities) <= CAPABILITIES:
+            raise ValueError("required_capabilities contains unknown capabilities")
+        if self.status not in INCIDENT_STATUSES:
+            raise ValueError(f"unknown incident status {self.status!r}")
 
     @property
     def is_open(self) -> bool:
@@ -54,11 +125,35 @@ class Vehicle:
     capabilities: tuple[str, ...]
     location: SimPoint
     speed_units_per_s: float = DEFAULT_SPEED_UNITS_PER_S
-    status: str = "available"  # "available" | "en_route" | "on_scene" | "offline"
+    status: str = "available"  # see VEHICLE_STATUSES
 
     def __post_init__(self) -> None:
+        if not isinstance(self.vehicle_id, str) or not self.vehicle_id.strip():
+            raise ValueError("vehicle_id must be a non-empty string")
+        if self.kind not in data_generator.VEHICLE_KINDS:
+            raise ValueError(f"unknown vehicle kind {self.kind!r}")
+        capabilities = tuple(self.capabilities)
+        if not capabilities:
+            raise ValueError("capabilities must not be empty")
+        if len(set(capabilities)) != len(capabilities):
+            raise ValueError("capabilities must not contain duplicates")
+        if not set(capabilities) <= CAPABILITIES:
+            raise ValueError("capabilities contains unknown capability names")
+        if not (
+            isinstance(self.location, tuple)
+            and len(self.location) == 2
+            and all(
+                isinstance(coordinate, (int, float))
+                and not isinstance(coordinate, bool)
+                and math.isfinite(coordinate)
+                for coordinate in self.location
+            )
+        ):
+            raise ValueError("location must be a pair of finite coordinates")
         if not math.isfinite(self.speed_units_per_s) or self.speed_units_per_s <= 0:
             raise ValueError("speed_units_per_s must be positive and finite")
+        if self.status not in VEHICLE_STATUSES:
+            raise ValueError(f"unknown vehicle status {self.status!r}")
 
     @property
     def is_available(self) -> bool:
@@ -77,14 +172,27 @@ class SimulationConfig:
     constraints: ConstraintSet = field(default_factory=ConstraintSet)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.seed, int) or isinstance(self.seed, bool):
+            raise ValueError("seed must be an integer")
+        for name, value in (
+            ("incident_count", self.incident_count),
+            ("vehicle_count", self.vehicle_count),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"{name} must be an integer")
         if self.incident_count < 0:
             raise ValueError("incident_count must be non-negative")
         if self.vehicle_count < 1:
             raise ValueError("vehicle_count must be at least 1")
-        if self.duration_s <= 0:
-            raise ValueError("duration_s must be positive")
-        if self.replan_interval_s <= 0:
-            raise ValueError("replan_interval_s must be positive")
+        for name in ("duration_s", "replan_interval_s"):
+            value = getattr(self, name)
+            if (
+                not isinstance(value, (int, float))
+                or isinstance(value, bool)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be a finite positive number")
 
 
 class SimulationEngine:
@@ -125,6 +233,8 @@ class SimulationEngine:
                 severity=record["severity"],
                 required_units=record["required_units"],
                 time_reported_s=record["time_reported_s"],
+                incident_type=record["incident_type"],
+                required_capabilities=tuple(record["required_capabilities"]),
             )
             for record in scenario["incidents"]
         ]
@@ -161,6 +271,8 @@ class SimulationEngine:
         Errors instead of silently ignoring an unknown id: a silently dropped
         state change would corrupt an entire simulation run.
         """
+        if status not in VEHICLE_STATUSES:
+            raise ValueError(f"unknown vehicle status {status!r}")
         for index, vehicle in enumerate(self.vehicles):
             if vehicle.vehicle_id == vehicle_id:
                 self.vehicles[index] = replace(vehicle, status=status)

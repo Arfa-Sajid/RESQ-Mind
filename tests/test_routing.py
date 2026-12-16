@@ -98,6 +98,8 @@ def make_incident(
         severity=3,
         required_units=1,
         time_reported_s=0.0,
+        incident_type="medical_emergency",
+        required_capabilities=("medical",),
     )
 
 

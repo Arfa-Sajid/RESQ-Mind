@@ -25,6 +25,8 @@ from app.allocation import (
     AllocationResult,
     Assignment,
     ConstraintSet,
+    ObjectiveWeights,
+    RankingContext,
     allocate,
     check_constraints,
     replan,
@@ -165,17 +167,49 @@ class TestAllocation(unittest.TestCase):
             ConstraintSet(max_incidents_per_vehicle=0)
 
     def test_result_is_infeasible_when_demand_is_unmet(self) -> None:
-        result = AllocationResult(unmet_incident_ids=["INC-001"])
+        context = RankingContext(
+            incident_count=1,
+            total_severity_weight=2,
+            constraints=ConstraintSet(),
+            objective_weights=ObjectiveWeights(),
+        )
+        result = AllocationResult(
+            csp_status="infeasible",
+            full_coverage_status="impossible",
+            ranking_context=context,
+            unmet_incident_ids=["INC-001"],
+            unmet_reasons={"INC-001": "no eligible vehicle"},
+            response_term=0.0,
+        )
         self.assertFalse(result.feasible)
         self.assertEqual(result.assigned_count, 0)
+        self.assertTrue(result.coverage_optimality_proven)
 
     def test_result_is_feasible_with_assignments(self) -> None:
+        context = RankingContext(
+            incident_count=1,
+            total_severity_weight=2,
+            constraints=ConstraintSet(),
+            objective_weights=ObjectiveWeights(),
+        )
         result = AllocationResult(
-            assignments=[Assignment("VEH-001", "INC-001", travel_time_s=210.0, rationale="test")],
-            objective_score=210.0,
+            assignments=[
+                Assignment(
+                    "VEH-001",
+                    "INC-001",
+                    travel_time_s=210.0,
+                    rationale="test",
+                )
+            ],
+            csp_status="feasible",
+            full_coverage_status="possible",
+            ranking_context=context,
+            assigned_severity_weight=2,
+            response_term=210.0,
         )
         self.assertTrue(result.feasible)
         self.assertEqual(result.assigned_count, 1)
+        self.assertEqual(result.objective_score, 210.0)
 
     def test_request_validation_requires_matching_keys(self) -> None:
         network = RoadNetwork.from_records(generate_grid_network())
@@ -198,6 +232,8 @@ class TestAllocation(unittest.TestCase):
             vehicle_locations={"VEH-1": (2.0, 2.0)},
             vehicle_capabilities={"VEH-1": ("medical", "transport")},
             network=network,
+            vehicle_speeds={"VEH-1": 1.0 / 60.0},
+            vehicle_available={"VEH-1": True},
         )
         with self.assertRaises(NotImplementedError):
             check_constraints(request, [])
