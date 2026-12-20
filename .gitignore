@@ -72,3 +72,4 @@ desktop.ini
 # ---- Temporary files ----
 *.tmp
 *.bak
+.streamlit/secrets.toml
